@@ -1,0 +1,869 @@
+import { useState, useEffect, useCallback } from 'react'
+import { motion, AnimatePresence } from 'framer-motion'
+import { useStore, PetAnimation } from '../store'
+import type { AppearancePreset, AppearanceType, EmotionAppearance, Frequency, PetAppearance } from '../../shared/config/PetConfig'
+import { FREQUENCY_COOLDOWNS } from '../../shared/config/PetConfig'
+import { BUILT_IN_PETS } from '../pets'
+
+const SCENE_LABELS: Record<string, string> = {
+  deep_work: '深度工作', casual_browsing: '休闲浏览',
+  entertainment: '娱乐', afk: '离开', context_switching: '焦虑切换',
+}
+
+const ACTION_LABELS: Record<PetAnimation, string> = {
+  idle: '发呆',
+  'running-right': '向右跑',
+  'running-left': '向左跑',
+  waving: '挥手',
+  jumping: '跳跃',
+  failed: '失败',
+  waiting: '等待',
+  running: '原地跑',
+  review: '审阅',
+  thinking: '思考',
+  typing: '打字',
+  working: '工作中',
+  subagents: '子代理',
+  success: '成功',
+  error: '错误',
+  sleep: '休眠',
+}
+
+const TYPE_OPTIONS: { value: AppearanceType; label: string }[] = [
+  { value: 'emoji', label: 'Emoji' },
+  { value: 'image', label: '图片' },
+  { value: 'gif', label: 'GIF' },
+  { value: 'spritesheet', label: 'Pet' },
+]
+
+function normalizeAssetValue(value: string): string {
+  const trimmed = value.trim()
+  if (/^[a-z]+:\/\//i.test(trimmed) || trimmed.startsWith('data:')) return trimmed
+  if (/^[a-z]:\\/i.test(trimmed)) return `file:///${trimmed.replace(/\\/g, '/')}`
+  return trimmed.replace(/\\/g, '/')
+}
+
+function createPresetId(name: string): string {
+  const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  return `custom-${slug || 'pet'}-${Date.now()}`
+}
+
+function EmotionRow({
+  label,
+  animKey,
+  globalAppearance,
+  savedOverride,
+  onSave,
+}: {
+  label: string
+  animKey: PetAnimation
+  globalAppearance: { type: AppearanceType; value: string; scale: number }
+  savedOverride?: Partial<EmotionAppearance> | null
+  onSave: (key: PetAnimation, override: EmotionAppearance | null) => void
+}) {
+  const hasOverride = !!(savedOverride?.value)
+  const [enabled, setEnabled] = useState(hasOverride)
+  const [type, setType] = useState<AppearanceType>(savedOverride?.type ?? globalAppearance.type)
+  const [value, setValue] = useState(savedOverride?.value ?? '')
+  const [scale, setScale] = useState(savedOverride?.scale ?? globalAppearance.scale)
+
+  const handleApply = () => {
+    if (enabled && value.trim()) {
+      onSave(animKey, { type, value: value.trim(), scale })
+    } else {
+      setEnabled(false)
+      onSave(animKey, null)
+    }
+  }
+
+  return (
+    <div className="space-y-1 py-1.5 border-b border-sky-700/20 last:border-0">
+      <div className="flex items-center justify-between">
+        <span className="text-sky-300 text-[11px]">{label}</span>
+        <label className="flex items-center gap-1 text-[10px] text-sky-400/60 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => { setEnabled(e.target.checked); if (!e.target.checked) onSave(animKey, null) }}
+            className="accent-sky-500 w-3 h-3"
+          />
+          独立设置
+        </label>
+      </div>
+
+      {enabled && (
+        <div className="space-y-1 pl-1">
+          <div className="flex gap-1">
+            {TYPE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                onClick={() => setType(opt.value)}
+                className={`px-1.5 py-0.5 rounded text-[9px] transition-colors ${
+                  type === opt.value
+                    ? 'bg-sky-500/40 text-white'
+                    : 'bg-sky-900/30 text-sky-400 hover:bg-sky-900/50'
+                }`}
+              >{opt.label}</button>
+            ))}
+          </div>
+          <div className="flex gap-1">
+            <input
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder={type === 'emoji' ? 'emoji' : 'URL/路径 (.png/.gif/.webp)'}
+              className="flex-1 bg-sky-900/30 border border-sky-700/30 rounded px-1.5 py-0.5
+                         text-sky-200 text-[10px] focus:outline-none focus:border-sky-500/50"
+            />
+            <button
+              onClick={handleApply}
+              className="px-2 py-0.5 rounded bg-sky-500/30 hover:bg-sky-500/50
+                         text-sky-200 text-[10px] transition-colors shrink-0"
+            >应用</button>
+          </div>
+          <div className="flex items-center gap-1">
+            <span className="text-sky-400/60 text-[10px] shrink-0">缩放</span>
+            <input
+              type="range" min="0.3" max="2.5" step="0.1"
+              value={scale}
+              onChange={(e) => setScale(parseFloat(e.target.value))}
+              className="flex-1 h-1 accent-sky-500"
+            />
+            <span className="text-[10px] w-6 text-right">{scale}x</span>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default function ManagementPanel({ standalone = false }: { standalone?: boolean }) {
+  const panelOpen = useStore((s) => s.panelOpen)
+  const togglePanel = useStore((s) => s.togglePanel)
+  const petState = useStore((s) => s.petState)
+  const petAnim = useStore((s) => s.petAnim)
+  const setPetAnim = useStore((s) => s.setPetAnim)
+  const appearance = useStore((s) => s.appearance)
+  const setAppearance = useStore((s) => s.setAppearance)
+
+  // Global form
+  const [editType, setEditType] = useState<AppearanceType>(appearance.type)
+  const [editValue, setEditValue] = useState(appearance.value)
+  const [editScale, setEditScale] = useState(appearance.scale)
+
+  // Python
+  const [pythonStatus, setPythonStatus] = useState('not_configured')
+  const [pythonLogs, setPythonLogs] = useState<string[]>([])
+  // LLM
+  const [llmEnabled, setLlmEnabled] = useState(false)
+  const [llmApiUrl, setLlmApiUrl] = useState('')
+  const [llmApiKey, setLlmApiKey] = useState('')
+  const [llmModel, setLlmModel] = useState('')
+  const [llmSystemPrompt, setLlmSystemPrompt] = useState('')
+  const [llmTestResult, setLlmTestResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const [llmTesting, setLlmTesting] = useState(false)
+  const [proactiveIntervalMin, setProactiveIntervalMin] = useState(15)
+  const [llmFreeChatIntervalMin, setLlmFreeChatIntervalMin] = useState(0)
+  const [frequency, setFrequency] = useState<Frequency>('medium')
+  const [quietStart, setQuietStart] = useState(23)
+  const [quietEnd, setQuietEnd] = useState(7)
+  const [tab, setTab] = useState<'state' | 'appearance' | 'backend'>('state')
+  const [customPresets, setCustomPresets] = useState<AppearancePreset[]>([])
+  const [presetName, setPresetName] = useState('')
+  const [presetDescription, setPresetDescription] = useState('')
+  const [presetType, setPresetType] = useState<AppearanceType>('spritesheet')
+  const [presetValue, setPresetValue] = useState('')
+  const [presetScale, setPresetScale] = useState(1)
+  const visible = standalone || panelOpen
+  const allPresets = [...BUILT_IN_PETS, ...customPresets]
+
+  useEffect(() => {
+    const api = window.companionAPI
+    if (!api) return
+    api.on('companion:python-log', (msg: unknown) => {
+      setPythonLogs((prev) => [...prev.slice(-50), String(msg)])
+    })
+    api.getPythonStatus().then((s) => setPythonStatus(String(s ?? 'not_configured')))
+    api.getConfig().then((c) => {
+      if (c?.llm) {
+        setLlmEnabled(!!(c.llm as Record<string, unknown>).enabled)
+        setLlmApiUrl(String((c.llm as Record<string, unknown>).apiUrl ?? ''))
+        setLlmApiKey(String((c.llm as Record<string, unknown>).apiKey ?? ''))
+        setLlmModel(String((c.llm as Record<string, unknown>).model ?? ''))
+        setLlmSystemPrompt(String((c.llm as Record<string, unknown>).systemPrompt ?? ''))
+      }
+      if (typeof c?.proactiveIntervalMs === 'number') {
+        setProactiveIntervalMin(Math.round(c.proactiveIntervalMs / 60000))
+      }
+      if (typeof c?.llmFreeChatIntervalMs === 'number') {
+        setLlmFreeChatIntervalMin(Math.round(c.llmFreeChatIntervalMs / 60000))
+      }
+      if (typeof c?.frequency === 'string') {
+        setFrequency(c.frequency as Frequency)
+      }
+      if (typeof c?.quietHoursStart === 'number') {
+        setQuietStart(c.quietHoursStart)
+      }
+      if (typeof c?.quietHoursEnd === 'number') {
+        setQuietEnd(c.quietHoursEnd)
+      }
+      if (Array.isArray(c?.customAppearancePresets)) {
+        setCustomPresets(c.customAppearancePresets as AppearancePreset[])
+      }
+    })
+    const iv = setInterval(async () => {
+      api.getPythonStatus().then((s) => setPythonStatus(String(s ?? 'not_configured')))
+    }, 5000)
+    return () => clearInterval(iv)
+  }, [])
+
+  const saveAppearance = useCallback(async (a: PetAppearance) => {
+    setAppearance(a)
+    await window.companionAPI?.saveConfig({ appearance: a })
+  }, [setAppearance])
+
+  const handleApplyGlobal = useCallback(async () => {
+    const a = { ...appearance, type: editType, value: editValue, scale: editScale }
+    await saveAppearance(a)
+  }, [editType, editValue, editScale, appearance, saveAppearance])
+
+  const handleSelectPreset = useCallback(async (petId: string) => {
+    const pet = allPresets.find((item) => item.id === petId)
+    if (!pet) return
+    setEditType(pet.appearance.type)
+    setEditValue(pet.appearance.value)
+    setEditScale(pet.appearance.scale)
+    await saveAppearance(pet.appearance)
+  }, [allPresets, saveAppearance])
+
+  const handleAddPreset = useCallback(async () => {
+    const displayName = presetName.trim()
+    const value = normalizeAssetValue(presetValue)
+    if (!displayName || !value) return
+
+    const newPreset: AppearancePreset = {
+      id: createPresetId(displayName),
+      displayName,
+      description: presetDescription.trim(),
+      appearance: {
+        type: presetType,
+        value,
+        scale: presetScale,
+      },
+    }
+    const next = [...customPresets, newPreset]
+    setCustomPresets(next)
+    setPresetName('')
+    setPresetDescription('')
+    setPresetValue('')
+    setEditType(newPreset.appearance.type)
+    setEditValue(newPreset.appearance.value)
+    setEditScale(newPreset.appearance.scale)
+    await window.companionAPI?.saveConfig({ customAppearancePresets: next, appearance: newPreset.appearance })
+    setAppearance(newPreset.appearance)
+  }, [customPresets, presetDescription, presetName, presetScale, presetType, presetValue, setAppearance])
+
+  const handleRemovePreset = useCallback(async (presetId: string) => {
+    const next = customPresets.filter((preset) => preset.id !== presetId)
+    setCustomPresets(next)
+    await window.companionAPI?.saveConfig({ customAppearancePresets: next })
+  }, [customPresets])
+
+  const handleEmotionOverride = useCallback(async (animKey: PetAnimation, override: EmotionAppearance | null) => {
+    const emotions = { ...appearance.emotions }
+    if (override) {
+      emotions[animKey] = override
+    } else {
+      delete emotions[animKey]
+    }
+    const a = { ...appearance, emotions }
+    await saveAppearance(a)
+  }, [appearance, saveAppearance])
+
+  const handleStartPython = useCallback(async () => {
+    const api = window.companionAPI
+    if (!api) return
+    setPythonLogs((prev) => [...prev, 'Starting...'])
+    await api.startPython()
+  }, [])
+
+  const handleStopPython = useCallback(async () => {
+    const api = window.companionAPI
+    if (!api) return
+    setPythonLogs((prev) => [...prev, 'Stopping...'])
+    await api.stopPython()
+  }, [])
+
+  const handleSaveLLM = useCallback(async () => {
+    const api = window.companionAPI
+    if (!api) return
+    await api.saveConfig({
+      llm: { enabled: llmEnabled, apiUrl: llmApiUrl, apiKey: llmApiKey, model: llmModel, systemPrompt: llmSystemPrompt },
+    })
+  }, [llmEnabled, llmApiUrl, llmApiKey, llmModel, llmSystemPrompt])
+
+  const handleTestLLM = useCallback(async () => {
+    const api = window.companionAPI
+    if (!api) return
+    setLlmTesting(true)
+    setLlmTestResult(null)
+    const result = await api.testLLM({
+      enabled: llmEnabled, apiUrl: llmApiUrl, apiKey: llmApiKey, model: llmModel, systemPrompt: llmSystemPrompt,
+    })
+    setLlmTestResult(result)
+    setLlmTesting(false)
+  }, [llmEnabled, llmApiUrl, llmApiKey, llmModel, llmSystemPrompt])
+
+  const handleIntervalChange = useCallback(async (minutes: number) => {
+    setProactiveIntervalMin(minutes)
+    await window.companionAPI?.saveConfig({ proactiveIntervalMs: minutes * 60 * 1000 })
+  }, [])
+
+  const handleQuietHoursChange = useCallback(async (start: number, end: number) => {
+    setQuietStart(start)
+    setQuietEnd(end)
+    await window.companionAPI?.saveConfig({ quietHoursStart: start, quietHoursEnd: end })
+  }, [])
+
+  const handleLLMFreeChatIntervalChange = useCallback(async (minutes: number) => {
+    setLlmFreeChatIntervalMin(minutes)
+    await window.companionAPI?.saveConfig({ llmFreeChatIntervalMs: minutes * 60 * 1000 })
+  }, [])
+
+  const handleFrequencyChange = useCallback(async (freq: Frequency) => {
+    setFrequency(freq)
+    const cd = FREQUENCY_COOLDOWNS[freq]
+    setProactiveIntervalMin(Math.round(cd.proactiveIntervalMs / 60000))
+    await window.companionAPI?.saveConfig({
+      frequency: freq,
+      proactiveIntervalMs: cd.proactiveIntervalMs,
+      cooldownSameTypeMs: cd.cooldownSameTypeMs,
+      cooldownDismissedMs: cd.cooldownDismissedMs,
+    })
+  }, [])
+
+  // Esc key to close
+  useEffect(() => {
+    if (!panelOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') togglePanel()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [panelOpen, togglePanel])
+
+  return (
+    <AnimatePresence>
+      {visible && (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.95 }}
+          transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+          className={`${standalone ? 'fixed inset-0 bg-slate-950' : 'absolute inset-2 bg-black/90 backdrop-blur-sm rounded-xl'}
+                     text-xs text-sky-200 border border-sky-500/20 overflow-hidden
+                     flex flex-col z-20 shadow-[0_0_30px_rgba(14,165,233,0.15)]`}
+          data-no-drag
+          data-companion-hitbox
+        >
+          {/* Header */}
+          <div className="flex items-center justify-between px-3 py-2 border-b border-sky-700/30 shrink-0">
+            <span className="text-[12px] font-medium text-sky-300">桌宠管理</span>
+            <button
+              onClick={() => standalone ? window.close() : togglePanel()}
+              className="w-5 h-5 flex items-center justify-center rounded-full
+                         bg-sky-500/20 text-sky-300 hover:bg-sky-500/40
+                         transition-colors text-[14px] leading-none"
+              aria-label="关闭面板"
+            >✕</button>
+          </div>
+
+          {/* Tabs */}
+          <div className="flex border-b border-sky-700/30 shrink-0">
+            {(['state', 'appearance', 'backend'] as const).map((t) => (
+              <button
+                key={t}
+                onClick={() => setTab(t)}
+                className={`flex-1 py-1.5 text-[11px] transition-colors ${
+                  tab === t
+                    ? 'bg-sky-500/20 text-white'
+                    : 'text-sky-400/60 hover:text-sky-300'
+                }`}
+              >
+                {t === 'state' ? '状态' : t === 'appearance' ? '外观' : '设置'}
+              </button>
+            ))}
+          </div>
+
+            <div className="p-3 overflow-y-auto flex-1">
+              {tab === 'state' && (
+                <div className="grid grid-cols-2 gap-y-1.5 gap-x-2">
+                  <span className="text-sky-400/60">当前活动</span>
+                  <span>{petState.currentActivity || (SCENE_LABELS[petState.sceneLabel] ?? petState.sceneLabel)}</span>
+                  <span className="text-sky-400/60">活跃度</span>
+                  <div className="flex items-center gap-1">
+                    <div className="w-14 h-1.5 bg-sky-900/50 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-sky-400 to-sky-300 rounded-full transition-all duration-500"
+                        style={{ width: `${petState.activityScore}%` }}
+                      />
+                    </div>
+                    <span>{petState.activityScore}</span>
+                  </div>
+                  <span className="text-sky-400/60">持续</span>
+                  <span>
+                    {petState.activityStartedAt > 0
+                      ? Math.round((Date.now() - petState.activityStartedAt) / 60000)
+                      : Math.round(petState.duration / 60000)} 分钟
+                  </span>
+                  <span className="text-sky-400/60">分类</span>
+                  <span>{petState.activeAppCategory}</span>
+                </div>
+              )}
+
+              {tab === 'appearance' && (
+                <div className="space-y-2">
+                  <div className="pb-2 border-b border-sky-700/30">
+                    <span className="text-sky-400/60 text-[10px] font-medium">形象预设</span>
+                    <div className="grid grid-cols-2 gap-1 mt-1">
+                      {allPresets.map((pet) => {
+                        const selected = appearance.type === pet.appearance.type && appearance.value === pet.appearance.value
+                        return (
+                          <div
+                            key={pet.id}
+                            className={`px-2 py-1 rounded text-left transition-colors ${
+                              selected
+                                ? 'bg-sky-500/40 text-white'
+                                : 'bg-sky-900/30 text-sky-300 hover:bg-sky-900/50'
+                            }`}
+                            title={pet.description}
+                          >
+                            <button
+                              onClick={() => handleSelectPreset(pet.id)}
+                              className="w-full text-left"
+                            >
+                              <span className="block text-[11px] leading-tight">{pet.displayName}</span>
+                              <span className="block text-[9px] text-sky-300/50 truncate">{pet.appearance.type}</span>
+                            </button>
+                            {!pet.builtIn && (
+                              <button
+                                onClick={() => handleRemovePreset(pet.id)}
+                                className="mt-1 text-[9px] text-red-300/70 hover:text-red-200"
+                              >
+                                删除
+                              </button>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="pb-2 border-b border-sky-700/30">
+                    <span className="text-sky-400/60 text-[10px] font-medium">添加形象预设</span>
+                    <div className="grid grid-cols-2 gap-1 mt-1">
+                      <input
+                        value={presetName}
+                        onChange={(e) => setPresetName(e.target.value)}
+                        placeholder="预设名称，如 Clawd 2"
+                        className="bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1 text-sky-200 text-[11px] focus:outline-none focus:border-sky-500/50"
+                      />
+                      <input
+                        value={presetDescription}
+                        onChange={(e) => setPresetDescription(e.target.value)}
+                        placeholder="描述，可选"
+                        className="bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1 text-sky-200 text-[11px] focus:outline-none focus:border-sky-500/50"
+                      />
+                    </div>
+                    <div className="flex gap-1 mt-1">
+                      {TYPE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          onClick={() => setPresetType(opt.value)}
+                          className={`px-2 py-0.5 rounded text-[9px] transition-colors ${
+                            presetType === opt.value
+                              ? 'bg-sky-500/40 text-white'
+                              : 'bg-sky-900/30 text-sky-400 hover:bg-sky-900/50'
+                          }`}
+                        >{opt.label}</button>
+                      ))}
+                    </div>
+                    <input
+                      value={presetValue}
+                      onChange={(e) => setPresetValue(e.target.value)}
+                      placeholder={presetType === 'emoji' ? 'emoji 或文字' : '相对路径 pets/Name/spritesheet.webp，或 file:///C:/.../spritesheet.webp'}
+                      className="w-full mt-1 bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1 text-sky-200 text-[11px] focus:outline-none focus:border-sky-500/50"
+                    />
+                    <div className="flex items-center gap-2 mt-1">
+                      <span className="text-sky-400/60 text-[10px] shrink-0">缩放</span>
+                      <input
+                        type="range" min="0.3" max="2.5" step="0.1"
+                        value={presetScale}
+                        onChange={(e) => setPresetScale(parseFloat(e.target.value))}
+                        className="flex-1 h-1 accent-sky-500"
+                      />
+                      <span className="text-[10px] w-6 text-right">{presetScale}x</span>
+                      <button
+                        onClick={handleAddPreset}
+                        disabled={!presetName.trim() || !presetValue.trim()}
+                        className="px-2 py-1 rounded bg-sky-500/30 hover:bg-sky-500/50 text-sky-200 text-[10px] transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        添加并应用
+                      </button>
+                    </div>
+                    <p className="text-[9px] text-sky-400/40 mt-1 leading-relaxed">
+                      Hatch Pet 预设请选择 Pet，并填写 8x9 atlas 的 spritesheet.webp。相对路径会从应用静态目录加载；本机路径请使用 file:///C:/... 或直接粘贴 C:\ 路径。
+                    </p>
+                  </div>
+
+                  {/* Global default */}
+                  <div className="pb-2 border-b border-sky-700/30">
+                    <span className="text-sky-400/60 text-[10px] font-medium">默认外观</span>
+                    <div className="flex gap-1 mt-1">
+                      {TYPE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          onClick={() => setEditType(opt.value)}
+                          className={`px-2 py-0.5 rounded text-[9px] transition-colors ${
+                            editType === opt.value
+                              ? 'bg-sky-500/40 text-white'
+                              : 'bg-sky-900/30 text-sky-400 hover:bg-sky-900/50'
+                          }`}
+                        >{opt.label}</button>
+                      ))}
+                    </div>
+                    <div className="flex gap-1 mt-1">
+                      <input
+                        value={editValue}
+                        onChange={(e) => setEditValue(e.target.value)}
+                        placeholder={editType === 'emoji' ? 'emoji 或文字' : 'URL/路径 (.png/.gif/.webp)'}
+                        className="flex-1 bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1
+                                   text-sky-200 text-[11px] focus:outline-none focus:border-sky-500/50"
+                      />
+                      <button
+                        onClick={handleApplyGlobal}
+                        className="px-2 py-1 rounded bg-sky-500/30 hover:bg-sky-500/50
+                                   text-sky-200 text-[10px] transition-colors shrink-0"
+                      >应用</button>
+                    </div>
+                    <div className="flex items-center gap-2 mt-1">
+                      <span className="text-sky-400/60 text-[10px] shrink-0">缩放</span>
+                      <input
+                        type="range" min="0.3" max="2.5" step="0.1"
+                        value={editScale}
+                        onChange={(e) => setEditScale(parseFloat(e.target.value))}
+                        className="flex-1 h-1 accent-sky-500"
+                      />
+                      <span className="text-[10px] w-6 text-right">{editScale}x</span>
+                    </div>
+                  </div>
+
+                  {/* Action preview */}
+                  <div>
+                    <span className="text-sky-400/60 text-[10px] font-medium">动作预览</span>
+                    <div className="grid grid-cols-3 gap-1 mt-1 mb-2">
+                      {(Object.keys(ACTION_LABELS) as PetAnimation[]).map((key) => (
+                        <button
+                          key={key}
+                          onClick={() => { setPetAnim(key); window.companionAPI?.setPetAnim(key) }}
+                          className={`px-1.5 py-1 rounded text-[10px] transition-colors ${
+                            petAnim === key
+                              ? 'bg-sky-500/40 text-white'
+                              : 'bg-sky-900/30 text-sky-300 hover:bg-sky-900/50'
+                          }`}
+                        >
+                          {ACTION_LABELS[key]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Per-action overrides */}
+                  <div>
+                    <span className="text-sky-400/60 text-[10px] font-medium">动作独立外观</span>
+                    <p className="text-[9px] text-sky-400/40 mb-1">勾选后可单独设置每个 Hatch Pet 动作的外观，未勾选的沿用默认</p>
+                    {(Object.keys(ACTION_LABELS) as PetAnimation[]).map((key) => (
+                      <EmotionRow
+                        key={key}
+                        label={ACTION_LABELS[key]}
+                        animKey={key}
+                        globalAppearance={{ type: editType, value: editValue, scale: editScale }}
+                        savedOverride={appearance.emotions?.[key]}
+                        onSave={handleEmotionOverride}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {tab === 'backend' && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sky-400/60">GSVI 状态</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] ${
+                        pythonStatus === 'running'
+                          ? 'bg-green-500/30 text-green-300'
+                          : pythonStatus === 'starting'
+                          ? 'bg-yellow-500/30 text-yellow-300'
+                          : pythonStatus === 'error'
+                          ? 'bg-red-500/30 text-red-300'
+                          : 'bg-gray-500/30 text-gray-400'
+                      }`}
+                    >{pythonStatus}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleStartPython}
+                      disabled={pythonStatus === 'running' || pythonStatus === 'starting'}
+                      className="flex-1 py-1 rounded bg-green-500/20 hover:bg-green-500/40
+                                 text-green-300 text-[11px] transition-colors
+                                 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >启动 GSVI</button>
+                    <button
+                      onClick={handleStopPython}
+                      disabled={pythonStatus !== 'running'}
+                      className="flex-1 py-1 rounded bg-red-500/20 hover:bg-red-500/40
+                                 text-red-300 text-[11px] transition-colors
+                                 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >停止</button>
+                  </div>
+                  {pythonLogs.length > 0 && (
+                    <div className="mt-1 bg-black/40 rounded p-2 max-h-[120px] overflow-y-auto
+                                    text-[10px] text-sky-400/70 font-mono leading-relaxed">
+                      {pythonLogs.slice(-20).map((line, i) => (
+                        <div key={i}>{line}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Proactive interval setting */}
+                  <div className="mt-3 pt-3 border-t border-sky-700/30">
+                    <span className="text-sky-400/60 text-[10px] font-medium">交互频率</span>
+                    <div className="flex gap-1.5 mt-1.5">
+                      {([
+                        ['low', '低'],
+                        ['medium', '中'],
+                        ['high', '高'],
+                      ] as [Frequency, string][]).map(([freq, label]) => {
+                        const cd = FREQUENCY_COOLDOWNS[freq]
+                        return (
+                          <button
+                            key={freq}
+                            onClick={() => handleFrequencyChange(freq)}
+                            className={`flex-1 py-1 rounded text-[10px] transition-colors ${
+                              frequency === freq
+                                ? 'bg-sky-500/40 text-white'
+                                : 'bg-sky-900/30 text-sky-400 hover:bg-sky-900/50'
+                            }`}
+                          >
+                            {label}
+                            <span className="block text-[8px] text-sky-400/50">
+                              {Math.round(cd.proactiveIntervalMs / 60000)}min
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <div className="flex items-center gap-2 mt-2">
+                      <span className="text-sky-400/60 text-[10px] shrink-0">自定义</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={120}
+                        value={proactiveIntervalMin}
+                        onChange={(e) => {
+                          const v = Math.max(1, Math.min(120, parseInt(e.target.value) || 1))
+                          setProactiveIntervalMin(v)
+                          setFrequency(prev => prev) // keep preset highlight, user is customizing
+                        }}
+                        onBlur={(e) => {
+                          const v = Math.max(1, Math.min(120, parseInt(e.target.value) || 1))
+                          handleIntervalChange(v)
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            const v = Math.max(1, Math.min(120, parseInt((e.target as HTMLInputElement).value) || 1))
+                            handleIntervalChange(v)
+                          }
+                        }}
+                        className="w-14 bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1
+                                   text-sky-200 text-[11px] text-center focus:outline-none focus:border-sky-500/50"
+                      />
+                      <span className="text-sky-400/60 text-[10px]">分钟</span>
+                    </div>
+                    <p className="text-[9px] text-sky-400/40 mt-1">
+                      主动弹出间隔，不受场景规则影响。低=30min 中=15min 高=5min
+                    </p>
+                  </div>
+
+                  {/* LLM free chat interval */}
+                  <div className="mt-3 pt-3 border-t border-sky-700/30">
+                    <span className="text-sky-400/60 text-[10px] font-medium">LLM 自由发言间隔</span>
+                    <p className="text-[9px] text-sky-400/40 mt-0.5 mb-2">
+                      LLM 根据当前活动自由决定是否说话（0 = 关闭）
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        value={llmFreeChatIntervalMin}
+                        onChange={(e) => {
+                          const v = Math.max(0, parseInt(e.target.value) || 0)
+                          setLlmFreeChatIntervalMin(v)
+                        }}
+                        onBlur={(e) => {
+                          const v = Math.max(0, parseInt(e.target.value) || 0)
+                          handleLLMFreeChatIntervalChange(v)
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            const v = Math.max(0, parseInt((e.target as HTMLInputElement).value) || 0)
+                            handleLLMFreeChatIntervalChange(v)
+                          }
+                        }}
+                        className="w-14 bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1
+                                   text-sky-200 text-[11px] text-center focus:outline-none focus:border-sky-500/50"
+                      />
+                      <span className="text-sky-400/60 text-[10px]">分钟</span>
+                    </div>
+                  </div>
+
+                  {/* Quiet hours */}
+                  <div className="mt-3 pt-3 border-t border-sky-700/30">
+                    <span className="text-sky-400/60 text-[10px] font-medium">静音时段</span>
+                    <p className="text-[9px] text-sky-400/40 mt-0.5 mb-2">
+                      此时间段内不弹出任何消息（包括主动消息和场景消息）
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        value={quietStart}
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.min(23, parseInt(e.target.value) || 0))
+                          handleQuietHoursChange(v, quietEnd)
+                        }}
+                        className="w-12 bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1
+                                   text-sky-200 text-[11px] text-center focus:outline-none focus:border-sky-500/50"
+                      />
+                      <span className="text-sky-400/60 text-[10px]">点 至</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        value={quietEnd}
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.min(23, parseInt(e.target.value) || 0))
+                          handleQuietHoursChange(quietStart, v)
+                        }}
+                        className="w-12 bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1
+                                   text-sky-200 text-[11px] text-center focus:outline-none focus:border-sky-500/50"
+                      />
+                      <span className="text-sky-400/60 text-[10px]">点</span>
+                    </div>
+                    <p className="text-[9px] text-sky-400/50 mt-1">
+                      设为相同值（如 0~0）则不启用静音时段
+                    </p>
+                  </div>
+
+                  {/* LLM Config */}
+                  <div className="mt-3 pt-3 border-t border-sky-700/30">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-sky-400/60 text-[10px] font-medium">大模型 (LLM)</span>
+                      <label className="flex items-center gap-1 text-[10px] text-sky-400/60 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={llmEnabled}
+                          onChange={(e) => setLlmEnabled(e.target.checked)}
+                          className="accent-sky-500 w-3 h-3"
+                        />
+                        启用
+                      </label>
+                    </div>
+                    {llmEnabled && (
+                      <div className="space-y-1.5">
+                        <input
+                          value={llmApiUrl}
+                          onChange={(e) => setLlmApiUrl(e.target.value)}
+                          placeholder="API 地址 (https://api.deepseek.com)"
+                          className="w-full bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1
+                                     text-sky-200 text-[10px] focus:outline-none focus:border-sky-500/50"
+                        />
+                        <input
+                          value={llmApiKey}
+                          onChange={(e) => setLlmApiKey(e.target.value)}
+                          placeholder="API Key (sk-...)"
+                          type="password"
+                          className="w-full bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1
+                                     text-sky-200 text-[10px] focus:outline-none focus:border-sky-500/50"
+                        />
+                        <div className="flex gap-1">
+                          <input
+                            value={llmModel}
+                            onChange={(e) => setLlmModel(e.target.value)}
+                            placeholder="模型名 (deepseek-chat)"
+                            className="flex-1 bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1
+                                       text-sky-200 text-[10px] focus:outline-none focus:border-sky-500/50"
+                          />
+                          <button
+                            onClick={handleSaveLLM}
+                            className="px-2 py-1 rounded bg-sky-500/30 hover:bg-sky-500/50
+                                       text-sky-200 text-[10px] transition-colors shrink-0"
+                          >保存</button>
+                        </div>
+                        {/* System prompt */}
+                        <textarea
+                          value={llmSystemPrompt}
+                          onChange={(e) => setLlmSystemPrompt(e.target.value)}
+                          placeholder="自定义 Prompt（可选，留空则使用默认人设）"
+                          rows={3}
+                          className="w-full bg-sky-900/30 border border-sky-700/30 rounded px-2 py-1
+                                     text-sky-200 text-[10px] focus:outline-none focus:border-sky-500/50
+                                     resize-none"
+                        />
+                        {/* Test button */}
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={handleTestLLM}
+                            disabled={llmTesting || !llmApiUrl || !llmApiKey}
+                            className="px-2 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/40
+                                       text-cyan-300 text-[10px] transition-colors shrink-0
+                                       disabled:opacity-40 disabled:cursor-not-allowed"
+                          >{llmTesting ? '测试中...' : '测试连接'}</button>
+                        </div>
+                        {llmTestResult && (
+                          <div>
+                            <div className={`mt-1 p-1.5 rounded text-[10px] break-words leading-relaxed max-h-[160px] overflow-y-auto select-text ${
+                              llmTestResult.ok
+                                ? 'bg-green-500/10 text-green-400 border border-green-500/20'
+                                : 'bg-red-500/10 text-red-400 border border-red-500/20'
+                            }`}>
+                              {llmTestResult.ok ? '✓ ' : '✗ '}{llmTestResult.message}
+                            </div>
+                            <button
+                              onClick={() => navigator.clipboard.writeText(llmTestResult.message)}
+                              className="mt-1 text-[9px] text-sky-400/50 hover:text-sky-300 transition-colors"
+                            >复制结果</button>
+                          </div>
+                        )}
+                        <p className="text-[9px] text-sky-400/40">
+                          支持 OpenAI 兼容 API（DeepSeek、通义千问、智谱等）。配置后对话由大模型生成，未配置则使用内置模板。
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              onClick={() => window.companionAPI?.quitApp()}
+              className="w-full py-1.5 text-[11px] text-red-400/60 hover:text-red-400
+                         hover:bg-red-500/10 transition-colors shrink-0 border-t border-sky-700/20"
+            >退出 Companion</button>
+          </motion.div>
+      )}
+    </AnimatePresence>
+  )
+}
