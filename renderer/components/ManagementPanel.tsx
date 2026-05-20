@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useStore, PetAnimation } from '../store'
 import type { AppearancePreset, AppearanceType, EmotionAppearance, Frequency, PetAppearance } from '../../shared/config/PetConfig'
@@ -136,6 +136,122 @@ function EmotionRow({
   )
 }
 
+function ChatTab() {
+  const chatMessages = useStore((s) => s.chatMessages)
+  const addChatMessage = useStore((s) => s.addChatMessage)
+  const updateChatMessage = useStore((s) => s.updateChatMessage)
+  const clearChatMessages = useStore((s) => s.clearChatMessages)
+  const petState = useStore((s) => s.petState)
+  const [input, setInput] = useState('')
+  const [sending, setSending] = useState(false)
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    }
+  }, [chatMessages])
+
+  useEffect(() => {
+    const api = window.companionAPI
+    if (!api) return
+    api.onChatResponse((data: { content: string; done: boolean; messageId: string }) => {
+      updateChatMessage(data.messageId, data.content)
+      setSending(false)
+    })
+  }, [updateChatMessage])
+
+  const handleSend = async () => {
+    const text = input.trim()
+    if (!text || sending) return
+    setInput('')
+    setSending(true)
+    const api = window.companionAPI
+    if (!api) {
+      addChatMessage({ role: 'user', content: text })
+      addChatMessage({ role: 'assistant', content: `[开发模式] 收到: ${text}`, streaming: false })
+      setSending(false)
+      return
+    }
+    addChatMessage({ role: 'user', content: text })
+    const msgId = String(Date.now())
+    addChatMessage({ role: 'assistant', content: '', streaming: true })
+    await api.chatSend(text)
+  }
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      handleSend()
+    }
+  }
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[10px] text-sky-400/60">
+          与 AI 对话 · 当前: {petState.currentActivity || '未知'}
+        </span>
+        <button
+          onClick={clearChatMessages}
+          className="text-[9px] text-slate-600 hover:text-slate-400 transition-colors"
+        >
+          清空
+        </button>
+      </div>
+
+      <div ref={scrollRef} className="flex-1 overflow-y-auto mb-2 space-y-2 min-h-[160px] max-h-[280px]">
+        {chatMessages.length === 0 && (
+          <p className="text-[10px] text-slate-600 text-center mt-8">
+            开始与 AI 对话吧
+          </p>
+        )}
+        {chatMessages.map((m) => (
+          <div key={m.id} className={`flex gap-1.5 ${m.role === 'user' ? 'justify-end' : ''}`}>
+            {m.role === 'assistant' && (
+              <div className="w-4 h-4 rounded-full bg-blue-800 flex items-center justify-center text-[7px] flex-shrink-0 mt-0.5">
+                AI
+              </div>
+            )}
+            <div
+              className={`max-w-[85%] rounded-lg px-2 py-1 text-[10px] ${
+                m.role === 'user'
+                  ? 'bg-blue-700/40 text-slate-200'
+                  : 'bg-slate-800/60 text-slate-300'
+              }`}
+            >
+              {m.content || (m.streaming ? <span className="text-yellow-400 text-[9px]">思考中...</span> : '')}
+            </div>
+            {m.role === 'user' && (
+              <div className="w-4 h-4 rounded-full bg-slate-600 flex items-center justify-center text-[7px] flex-shrink-0 mt-0.5">
+                我
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="flex gap-1.5">
+        <input
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder="输入消息... (Enter 发送)"
+          disabled={sending}
+          className="flex-1 bg-slate-800 border border-slate-700 rounded-md px-2 py-1 text-[10px] text-slate-200 placeholder-slate-600 outline-none focus:border-sky-600/50 disabled:opacity-50"
+        />
+        <button
+          onClick={handleSend}
+          disabled={sending || !input.trim()}
+          className="px-3 py-1 bg-sky-700/50 border border-sky-600/30 text-sky-200 text-[10px] rounded-md hover:bg-sky-700/70 disabled:opacity-40 transition-colors"
+        >
+          发送
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export default function ManagementPanel({ standalone = false }: { standalone?: boolean }) {
   const panelOpen = useStore((s) => s.panelOpen)
   const togglePanel = useStore((s) => s.togglePanel)
@@ -166,7 +282,7 @@ export default function ManagementPanel({ standalone = false }: { standalone?: b
   const [frequency, setFrequency] = useState<Frequency>('medium')
   const [quietStart, setQuietStart] = useState(23)
   const [quietEnd, setQuietEnd] = useState(7)
-  const [tab, setTab] = useState<'state' | 'appearance' | 'backend'>('state')
+  const [tab, setTab] = useState<'state' | 'appearance' | 'chat' | 'backend'>('state')
   const [customPresets, setCustomPresets] = useState<AppearancePreset[]>([])
   const [presetName, setPresetName] = useState('')
   const [presetDescription, setPresetDescription] = useState('')
@@ -379,7 +495,7 @@ export default function ManagementPanel({ standalone = false }: { standalone?: b
 
           {/* Tabs */}
           <div className="flex border-b border-sky-700/30 shrink-0">
-            {(['state', 'appearance', 'backend'] as const).map((t) => (
+            {(['state', 'appearance', 'chat', 'backend'] as const).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
@@ -389,7 +505,7 @@ export default function ManagementPanel({ standalone = false }: { standalone?: b
                     : 'text-sky-400/60 hover:text-sky-300'
                 }`}
               >
-                {t === 'state' ? '状态' : t === 'appearance' ? '外观' : '设置'}
+                {t === 'state' ? '状态' : t === 'appearance' ? '外观' : t === 'chat' ? '对话' : '设置'}
               </button>
             ))}
           </div>
@@ -418,6 +534,10 @@ export default function ManagementPanel({ standalone = false }: { standalone?: b
                   <span className="text-sky-400/60">分类</span>
                   <span>{petState.activeAppCategory}</span>
                 </div>
+              )}
+
+              {tab === 'chat' && (
+                <ChatTab />
               )}
 
               {tab === 'appearance' && (
