@@ -10,6 +10,7 @@ import MiniClaudePanel from './components/MiniClaudePanel'
 export default function App() {
   const setPetState = useStore((s) => s.setPetState)
   const addMessage = useStore((s) => s.addMessage)
+  const markFeedback = useStore((s) => s.markFeedback)
   const setPetAnim = useStore((s) => s.setPetAnim)
   const setAppearance = useStore((s) => s.setAppearance)
   const setSessionState = useStore((s) => s.setSessionState)
@@ -19,6 +20,8 @@ export default function App() {
   const setSessionMode = useStore((s) => s.setSessionMode)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const bubbleDismissMsRef = useRef(20000)
+  const bubbleDismissTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const isManager = new URLSearchParams(window.location.search).get('view') === 'manager'
 
   const handleContextMenu = (e: React.MouseEvent) => {
@@ -40,6 +43,9 @@ export default function App() {
         if (cfg?.appearance) {
           setAppearance(cfg.appearance as PetAppearance)
         }
+        if (typeof cfg?.bubbleAutoDismissMs === 'number') {
+          bubbleDismissMsRef.current = cfg.bubbleAutoDismissMs
+        }
       }).catch(() => {})
     }
   }, [setAppearance])
@@ -53,8 +59,11 @@ export default function App() {
     }
 
     api.on('companion:config-update', (config: unknown) => {
-      const cfg = config as { appearance?: PetAppearance }
+      const cfg = config as { appearance?: PetAppearance; bubbleAutoDismissMs?: number }
       if (cfg?.appearance) setAppearance(cfg.appearance)
+      if (typeof cfg?.bubbleAutoDismissMs === 'number') {
+        bubbleDismissMsRef.current = cfg.bubbleAutoDismissMs
+      }
     })
 
     api.on('companion:pet-anim-update', (anim: unknown) => {
@@ -76,10 +85,11 @@ export default function App() {
     }, 5000)
 
     api.on('companion:session-update', (state: unknown) => {
-      const s = state as { status: string; message: string; toolCallCount: number; subagentCount: number; sessionInfo: { pid: number; sessionId: string; cwd: string; name: string; status: string; startedAt: number } | null }
+      const s = state as { status: string; message: string; recentMessages: { type: string; message: string; toolName?: string; timestamp: number }[]; toolCallCount: number; subagentCount: number; sessionInfo: { pid: number; sessionId: string; cwd: string; name: string; status: string; startedAt: number } | null }
       setSessionState({
         status: s.status as any,
         message: s.message,
+        recentMessages: s.recentMessages ?? [],
         toolCallCount: s.toolCallCount,
         subagentCount: s.subagentCount,
         sessionInfo: s.sessionInfo as { pid: number; sessionId: string; cwd: string; name: string; status: 'busy' | 'idle'; startedAt: number } | null,
@@ -119,10 +129,20 @@ export default function App() {
     api.on('companion:trigger-dialogue', (data: unknown) => {
       const d = data as { type: string; message: string }
       console.log('[Renderer] trigger-dialogue received:', d.type, d.message)
-      addMessage({ text: d.message, triggerType: d.type })
+      const msgId = addMessage({ text: d.message, triggerType: d.type })
       setPetAnim('review')
       resetIdleTimer()
       setTimeout(() => setPetAnim('idle'), 4000)
+      // Auto-dismiss after configured timeout (0 = never), per-message independent timer
+      const dismissMs = bubbleDismissMsRef.current
+      if (dismissMs > 0) {
+        const timer = setTimeout(() => {
+          markFeedback(msgId, 'ignored')
+          window.companionAPI?.dismissDialog(d.type)
+          bubbleDismissTimersRef.current.delete(msgId)
+        }, dismissMs)
+        bubbleDismissTimersRef.current.set(msgId, timer)
+      }
     })
 
     return () => { clearInterval(pollInterval) }
@@ -177,7 +197,7 @@ export default function App() {
 
   if (isManager) {
     return (
-      <div className="w-full h-screen bg-slate-950 font-sans select-none">
+      <div className="w-full h-screen bg-white/80 backdrop-blur-xl font-sans select-none">
         <ManagementPanel standalone />
       </div>
     )
@@ -192,7 +212,7 @@ export default function App() {
       <audio ref={audioRef} className="hidden" />
 
       {/* Pet avatar */}
-      <div className="absolute bottom-8 left-0 right-0 flex justify-center pointer-events-none">
+      <div className="absolute bottom-32 left-0 right-0 flex justify-center pointer-events-none">
         <PetAvatar />
       </div>
 

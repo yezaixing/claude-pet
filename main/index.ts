@@ -22,7 +22,7 @@ let pythonManager: PythonManager | null = null
 let mousePassthrough = false
 let lastContextMenuAt = 0
 const COMPANION_WINDOW_WIDTH = 220
-const COMPANION_WINDOW_HEIGHT = 280
+const COMPANION_WINDOW_HEIGHT = 420
 
 function showCompanionMenu(): void {
   if (!mainWindow) return
@@ -152,6 +152,14 @@ class SystemListenerInstance {
   updateLLMConfig(llmConfig: typeof DEFAULT_PET_CONFIG.llm): void {
     this.dialogue.setLLMConfig(llmConfig)
     this.restartLLMFreeChatTimer()
+  }
+
+  updateTtsConfig(partial: Partial<Pick<PetConfig, 'ttsEnabled' | 'ttsApiUrl' | 'character' | 'emotion'>>): void {
+    if (typeof partial.ttsEnabled === 'boolean') this.config = { ...this.config, ttsEnabled: partial.ttsEnabled }
+    if (typeof partial.ttsApiUrl === 'string') this.config = { ...this.config, ttsApiUrl: partial.ttsApiUrl }
+    if (typeof partial.character === 'string') this.config = { ...this.config, character: partial.character }
+    if (typeof partial.emotion === 'string') this.config = { ...this.config, emotion: partial.emotion }
+    this.tts.updateConfig(this.config)
   }
 
   updateLLMFreeChatInterval(ms: number): void {
@@ -558,6 +566,25 @@ function setupIPC(adapter: ElectronPlatformAdapter, config: PetConfig): void {
       console.log(`[Config] Updating LLM free chat interval to ${config.llmFreeChatIntervalMs}ms`)
       listener.updateLLMFreeChatInterval(config.llmFreeChatIntervalMs)
     }
+    if (typeof config.gsviPath === 'string') {
+      pythonManager?.stopHealthCheck()
+      if (config.gsviPath) {
+        pythonManager = new PythonManager(config.gsviPath)
+        pythonManager.startHealthCheck((newStatus) => {
+          if (mainWindow) mainWindow.webContents.send('companion:python-log', `[HealthCheck] Status: ${newStatus}`)
+        })
+      } else {
+        pythonManager = null
+      }
+    }
+    if (typeof config.ttsEnabled === 'boolean' || typeof config.ttsApiUrl === 'string' || typeof config.character === 'string' || typeof config.emotion === 'string') {
+      listener.updateTtsConfig({
+        ttsEnabled: typeof config.ttsEnabled === 'boolean' ? config.ttsEnabled : undefined,
+        ttsApiUrl: typeof config.ttsApiUrl === 'string' ? config.ttsApiUrl : undefined,
+        character: typeof config.character === 'string' ? config.character : undefined,
+        emotion: typeof config.emotion === 'string' ? config.emotion : undefined,
+      })
+    }
     if (typeof config.quietHoursStart === 'number' || typeof config.quietHoursEnd === 'number') {
       listener.updateQuietHours(
         (config.quietHoursStart as number) ?? listener.getConfig().quietHoursStart,
@@ -636,27 +663,141 @@ function setupIPC(adapter: ElectronPlatformAdapter, config: PetConfig): void {
   })
 
   ipcMain.handle('companion:focus-terminal', async (_e, pid: number) => {
+    const log = (...args: unknown[]) => console.log('[focusTerminal]', ...args)
     const { execSync } = require('child_process')
+    const script = [
+      `$targetPid = ${pid}`,
+      // Walk up parent chain (per-level WMI filter — faster than fetching all processes)`,
+      `$visited = @{}`,
+      `$current = $targetPid`,
+      `$terminalPid = 0`,
+      `for ($i = 0; $i -lt 10; $i++) {`,
+      `  if (-not $current -or $visited.ContainsKey($current)) { break }`,
+      `  $visited[$current] = $true`,
+      `  try {`,
+      `    $proc = Get-Process -Id $current -ErrorAction Stop`,
+      `    if ($proc.MainWindowTitle) { $terminalPid = $current; Write-Host "Found: PID=$current Name=$($proc.ProcessName)" ; break }`,
+      `  } catch { break }`,
+      `  try { $current = (Get-CimInstance Win32_Process -Filter "ProcessId=$current").ParentProcessId } catch { break }`,
+      `}`,
+      `if ($terminalPid -eq 0) { Write-Host "NOT_FOUND"; exit 1 }`,
+      // Send Alt key to release foreground lock, then AppActivate (fast, no P/Invoke compilation)
+      `Add-Type -AssemblyName System.Windows.Forms`,
+      `[System.Windows.Forms.SendKeys]::SendWait('%')`,
+      `$wshell = New-Object -ComObject wscript.shell`,
+      `$title = (Get-Process -Id $terminalPid).MainWindowTitle`,
+      `$ok = $wshell.AppActivate($title)`,
+      `Write-Host "AppActivate title=[$title] result=$ok"`,
+    ].join('\n')
     try {
-      execSync(
-        `powershell -Command "$wshell = New-Object -ComObject wscript.shell; $wshell.AppActivate((Get-Process -Id ${pid}).MainWindowTitle)"`,
-        { encoding: 'utf-8', timeout: 5000 }
-      )
-    } catch { /* best effort */ }
+      const encoded = Buffer.from(script, 'utf16le').toString('base64')
+      const output = execSync(`powershell -EncodedCommand ${encoded}`, {
+        encoding: 'utf-8',
+        timeout: 5000,
+      }).trim()
+      if (output) {
+        log(output.split('\n').map((l: string) => '  ' + l).join('\n'))
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      log('ERROR:', msg)
+    }
   })
 
   ipcMain.handle('companion:close-session-view', async () => {
     systemListener?.disconnectClaude()
   })
 
+  ipcMain.handle('companion:fetch-tts-characters', async (_e, ttsApiUrl: string) => {
+    try {
+      const base = ttsApiUrl.replace(/\/+$/, '').replace(/\/tts$/, '')
+      const resp = await fetch(`${base}/character_list`)
+      if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}`, data: null }
+      const data = await resp.json()
+      return { ok: true, data }
+    } catch (err: unknown) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err), data: null }
+    }
+  })
+
   // LLM Chat
-  ipcMain.handle('companion:chat-send', async (_e, message: string) => {
-    // Stub: return echo for now — full LLM integration in later task
-    mainWindow?.webContents.send('companion:chat-response', {
-      content: `[Claude] 收到消息: ${message}`,
-      done: true,
-      messageId: String(Date.now()),
-    })
+  ipcMain.handle('companion:chat-send', async (event, message: string, messageId: string, history: Array<{ role: string; content: string }>) => {
+    try {
+      const config = await adapter.readConfig()
+      const llmConfig = config.llm
+      if (!llmConfig?.enabled) {
+        event.sender.send('companion:chat-response', {
+          content: '请先在设置中配置并启用 LLM',
+          done: true,
+          messageId,
+        })
+        return
+      }
+
+      const client = new LLMClient()
+      const systemPrompt = llmConfig.systemPrompt || `你是 Clawd，一个桌面宠物伙伴。性格活泼可爱，喜欢帮助用户。
+说话风格：简短自然，1-3句话，口语化中文，可以带语气词。不要用markdown。`
+
+      const messages: Array<{ role: string; content: string }> = [
+        { role: 'system', content: systemPrompt },
+        ...history.map(h => ({ role: h.role, content: h.content })),
+        { role: 'user', content: message },
+      ]
+
+      // Use OpenAI-compatible streaming endpoint
+      const apiUrl = llmConfig.apiUrl.replace(/\/+$/, '')
+      const url = apiUrl.endsWith('/chat/completions')
+        ? apiUrl
+        : `${apiUrl}/v1/chat/completions`
+
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${llmConfig.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: llmConfig.model,
+          messages,
+          max_tokens: 1024,
+          temperature: 0.8,
+        }),
+      })
+
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '')
+        event.sender.send('companion:chat-response', {
+          content: `LLM 请求失败 (${resp.status}): ${errText.slice(0, 200)}`,
+          done: true,
+          messageId,
+        })
+        return
+      }
+
+      const data = await resp.json() as Record<string, unknown>
+      const choices = data?.choices as Array<Record<string, unknown>> | undefined
+      const choiceMsg = choices?.[0]?.message as Record<string, unknown> | undefined
+      const content = typeof choiceMsg?.content === 'string'
+        ? (choiceMsg.content as string)
+        : typeof choices?.[0]?.text === 'string'
+          ? choices[0].text as string
+          : typeof data?.content === 'string'
+            ? data.content as string
+            : ''
+
+      event.sender.send('companion:chat-response', {
+        content: content || '(空响应)',
+        done: true,
+        messageId,
+      })
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      event.sender.send('companion:chat-response', {
+        content: `请求异常: ${msg}`,
+        done: true,
+        messageId,
+      })
+    }
   })
 
   listener.start(DEFAULT_PET_CONFIG.pollIntervalMs)
@@ -670,9 +811,7 @@ app.whenReady().then(async () => {
   console.log('[Startup] Config loaded. proactiveIntervalMs =', config.proactiveIntervalMs,
     'frequency =', config.frequency,
     'quietHours =', config.quietHoursStart, '-', config.quietHoursEnd)
-  const gsviPath = config.ttsApiUrl.includes('127.0.0.1:5000')
-    ? 'D:\\GSVI推理包 2.4.3 20240414_fix\\GPT-SoVITS-Inference'
-    : ''
+  const gsviPath = config.gsviPath || ''
   if (gsviPath) {
     pythonManager = new PythonManager(gsviPath)
   }

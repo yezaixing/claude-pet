@@ -15,11 +15,7 @@ function getProjectsDir(): string {
 /** Convert a filesystem path to Claude Code's project-slug format */
 function pathToSlug(p: string): string {
   return p
-    .replace(/^[A-Za-z]:/, '')
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/[:/]/g, '-')
-    .replace(/-+/g, '-')
+    .replace(/[\/\\:_]/g, '-')
     .replace(/^-|-$/g, '')
 }
 

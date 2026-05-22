@@ -28,7 +28,7 @@ interface AppStore {
   petState: PetState
   setPetState: (state: PetState) => void
   messages: ChatMessage[]
-  addMessage: (msg: Omit<ChatMessage, 'id' | 'timestamp' | 'displayed'>) => void
+  addMessage: (msg: Omit<ChatMessage, 'id' | 'timestamp' | 'displayed'>) => string
   markFeedback: (id: string, feedback: 'liked' | 'disliked' | 'ignored') => void
   panelOpen: boolean
   togglePanel: () => void
@@ -47,7 +47,7 @@ interface AppStore {
   setSelectedSessionPid: (pid: number | null) => void
   // --- LLM Chat ---
   chatMessages: LlmChatMessage[]
-  addChatMessage: (msg: Omit<LlmChatMessage, 'id' | 'timestamp'>) => void
+  addChatMessage: (msg: Omit<LlmChatMessage, 'id' | 'timestamp'>) => string
   updateChatMessage: (id: string, content: string) => void
   clearChatMessages: () => void
 }
@@ -70,13 +70,10 @@ export const useStore = create<AppStore>((set) => ({
 
   messages: [],
   addMessage: (msg) => {
-    const message: ChatMessage = {
-      ...msg,
-      id: String(++msgId),
-      timestamp: Date.now(),
-      displayed: false,
-    }
+    const id = String(++msgId)
+    const message: ChatMessage = { ...msg, id, timestamp: Date.now(), displayed: false }
     set((s) => ({ messages: [...s.messages, message] }))
+    return id
   },
   markFeedback: (id, feedback) =>
     set((s) => ({
@@ -93,7 +90,7 @@ export const useStore = create<AppStore>((set) => ({
   sessionMode: false,
   setSessionMode: (v) => set({ sessionMode: v }),
 
-  sessionState: { status: 'sleep', message: '', toolCallCount: 0, subagentCount: 0, sessionInfo: null },
+  sessionState: { status: 'sleep', message: '', recentMessages: [], toolCallCount: 0, subagentCount: 0, sessionInfo: null },
   setSessionState: (s) => set({ sessionState: s }),
 
   showClaudePanel: false,
@@ -108,8 +105,10 @@ export const useStore = create<AppStore>((set) => ({
   // --- LLM Chat ---
   chatMessages: [],
   addChatMessage: (msg) => {
-    const message: LlmChatMessage = { ...msg, id: String(++msgId), timestamp: Date.now() }
+    const id = String(++msgId)
+    const message: LlmChatMessage = { ...msg, id, timestamp: Date.now() }
     set((s) => ({ chatMessages: [...s.chatMessages, message] }))
+    return id
   },
   updateChatMessage: (id, content) =>
     set((s) => ({

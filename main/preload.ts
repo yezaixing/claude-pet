@@ -53,8 +53,11 @@ contextBridge.exposeInMainWorld('companionAPI', {
   getActiveSessions: () => ipcRenderer.invoke('companion:get-active-sessions'),
   focusTerminal: (pid: number) => ipcRenderer.invoke('companion:focus-terminal', pid),
   closeSessionView: () => ipcRenderer.invoke('companion:close-session-view'),
+  // TTS
+  fetchTtsCharacters: (ttsApiUrl: string) => ipcRenderer.invoke('companion:fetch-tts-characters', ttsApiUrl),
   // LLM Chat
-  chatSend: (message: string) => ipcRenderer.invoke('companion:chat-send', message),
+  chatSend: (message: string, messageId: string, history: Array<{ role: string; content: string }>) =>
+    ipcRenderer.invoke('companion:chat-send', message, messageId, history),
   onChatResponse: (callback: (data: { content: string; done: boolean; messageId: string }) => void) => {
     ipcRenderer.on('companion:chat-response', (_event, data) => callback(data))
   },

@@ -1,0 +1,45 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 透明背景；窗口拖拽由 useWindowDrag 处理，保留前端右键事件 */
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+}
+
+/* 交互元素保持可点击 */
+button, input, textarea, select, [data-no-drag] {
+  -webkit-app-region: no-drag;
+}
+
+/* 自定义文本选中 */
+::selection {
+  background: rgba(14, 165, 233, 0.3);
+}
+
+/* 滚动条隐藏 */
+::-webkit-scrollbar {
+  display: none;
+}
+
+/* 聊天气泡内滚动条可见 */
+.chat-scroll::-webkit-scrollbar {
+  display: block;
+  width: 4px;
+}
+.chat-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.chat-scroll::-webkit-scrollbar-thumb {
+  background: rgba(14, 165, 233, 0.25);
+  border-radius: 2px;
+}
+.chat-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(14, 165, 233, 0.45);
+}

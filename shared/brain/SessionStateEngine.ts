@@ -30,10 +30,12 @@ export class SessionStateEngine {
     return this.events.slice(-30)
   }
 
-  getState(): { status: ClaudeSessionStatus; message: string; toolCallCount: number; subagentCount: number } {
+  getState(): { status: ClaudeSessionStatus; message: string; recentMessages: { type: string; message: string; toolName?: string; timestamp: number }[]; toolCallCount: number; subagentCount: number } {
+    const recent = this.events.slice(-30)
     return {
       status: this.currentStatus,
       message: this.events.length > 0 ? this.events[this.events.length - 1].message : '',
+      recentMessages: recent.map(e => ({ type: e.type, message: e.message, toolName: e.toolName, timestamp: e.timestamp })),
       toolCallCount: this.toolCallCount,
       subagentCount: this.subagentCount,
     }

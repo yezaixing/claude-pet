@@ -27,8 +27,10 @@ interface CompanionAPI {
   getActiveSessions: () => Promise<{ pid: number; sessionId: string; cwd: string; name: string; status: string; startedAt: number }[]>
   focusTerminal: (pid: number) => Promise<void>
   closeSessionView: () => Promise<void>
+  // TTS
+  fetchTtsCharacters: (ttsApiUrl: string) => Promise<{ ok: boolean; error?: string; data: Record<string, string[]> | null }>
   // LLM Chat
-  chatSend: (message: string) => Promise<void>
+  chatSend: (message: string, messageId: string, history: Array<{ role: string; content: string }>) => Promise<void>
   onChatResponse: (callback: (data: { content: string; done: boolean; messageId: string }) => void) => void
   on: (channel: string, callback: (...args: unknown[]) => void) => void
 }

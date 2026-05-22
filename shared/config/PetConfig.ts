@@ -79,7 +79,9 @@ export interface PetConfig {
   emotion: string
   appearance: PetAppearance
   customAppearancePresets?: AppearancePreset[]
+  ttsEnabled: boolean
   ttsApiUrl: string
+  gsviPath: string
   llm: LLMConfig
   pollIntervalMs: number
   eventHistoryWindowMs: number
@@ -90,6 +92,7 @@ export interface PetConfig {
   frequency: Frequency
   proactiveIntervalMs: number
   llmFreeChatIntervalMs: number
+  bubbleAutoDismissMs: number
   cooldownSameTypeMs: number
   cooldownDismissedMs: number
   doNotDisturbApps: string[]
@@ -102,7 +105,9 @@ export const DEFAULT_PET_CONFIG: PetConfig = {
   character: 'Clawd',
   emotion: 'default',
   appearance: { type: 'spritesheet', value: 'pets/Clawd/spritesheet.webp', scale: 1 },
+  ttsEnabled: false,
   ttsApiUrl: 'http://127.0.0.1:5000/tts',
+  gsviPath: '',
   llm: { enabled: false, apiUrl: 'https://api.deepseek.com', apiKey: '', model: 'deepseek-chat', systemPrompt: '' },
   pollIntervalMs: 5000,
   eventHistoryWindowMs: 30 * 60 * 1000,
@@ -113,6 +118,7 @@ export const DEFAULT_PET_CONFIG: PetConfig = {
   frequency: 'medium',
   proactiveIntervalMs: 15 * 60 * 1000,
   llmFreeChatIntervalMs: 0,
+  bubbleAutoDismissMs: 20000,
   cooldownSameTypeMs: 15 * 60 * 1000,
   cooldownDismissedMs: 30 * 60 * 1000,
   doNotDisturbApps: ['zoom', 'teams', 'meet', 'obs'],
@@ -139,9 +145,17 @@ export type ClaudeSessionStatus =
   | 'success'
   | 'error'
 
+export interface RecentMessage {
+  type: string
+  message: string
+  toolName?: string
+  timestamp: number
+}
+
 export interface SessionState {
   status: ClaudeSessionStatus
   message: string
+  recentMessages: RecentMessage[]
   toolCallCount: number
   subagentCount: number
   sessionInfo: SessionInfo | null

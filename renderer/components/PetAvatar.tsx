@@ -110,7 +110,7 @@ export default function PetAvatar() {
           style={{
             width: 120,
             height: 120,
-            filter: 'drop-shadow(0 4px 20px rgba(14, 165, 233, 0.4))',
+            filter: 'drop-shadow(0 4px 16px rgba(0, 0, 0, 0.08))',
           }}
         >
           <div
@@ -137,7 +137,7 @@ export default function PetAvatar() {
             className="transition-all duration-500 select-none"
             style={{
               transform: `scale(${current.scale})`,
-              filter: 'drop-shadow(0 4px 20px rgba(14, 165, 233, 0.4))',
+              filter: 'drop-shadow(0 4px 16px rgba(0, 0, 0, 0.08))',
               maxWidth: '120px',
               maxHeight: '100px',
               objectFit: 'contain',
@@ -158,7 +158,7 @@ export default function PetAvatar() {
           </div>
         </div>
       )}
-      <span className="text-xs text-sky-400/70 mt-1 transition-opacity duration-300">
+      <span className="text-xs text-slate-700/80 mt-1 transition-opacity duration-300 px-2 py-0.5 rounded-full bg-white/40 backdrop-blur-sm">
         {ANIM_LABELS[petAnim]}
       </span>
     </div>
